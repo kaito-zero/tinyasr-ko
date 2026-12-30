@@ -41,6 +41,10 @@ jobs:
               data=html.split('<'+tag+'>',1)[1].split('</'+tag+'>',1)[0]
               Path('dist',filename).write_text(data)
               html=html.replace('<'+tag+'>'+data+'</'+tag+'>',link)
+          import hashlib
+          for name in ['app.js','style.css']:
+              digest=hashlib.sha256(Path('dist',name).read_bytes()).hexdigest()[:16]
+              html=html.replace('"'+name+'"','"'+name+'?v='+digest+'"')
           page.write_text(html)
           s=Path('dist/source.tmp').read_text()
           def script(name):
@@ -63,7 +67,11 @@ jobs:
            await ctx.onmessage({data:{type:'init',wasm:fs.readFileSync('dist/tinyasr.wasm'),vad:asset('silero.gz'),threads:1}});
            await ctx.onmessage({data:{type:'model',file:'ko.tzf',buf:asset('ko.gz')}});
            await ctx.onmessage({data:{type:'file',file:'ko.tzf',lang:'ko',x:new Float32Array(32000)}});
-           console.log(messages);
+           await ctx.onmessage({data:{type:'start',file:'ko.tzf',lang:'ko'}});
+           for(let i=0;i<125;i++)await ctx.onmessage({data:{type:'audio',x:new Float32Array(128)}});
+           await ctx.onmessage({data:{type:'stop'}});
+           if(!messages.includes('stopped')||messages.filter(t=>t==='events').length<125)throw Error('Streaming failed');
+           console.log('File and streaming checks completed');
            if(!messages.includes('filedone'))throw Error('No filedone');
           })();
           NODE

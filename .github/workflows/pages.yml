@@ -1,0 +1,74 @@
+name: Korean TinyASR Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test Korean recognition
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          rev=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+          mkdir -p dist
+          cp index.html dist/
+          base=https://raw.githubusercontent.com/dkaraush/tinyasr/$rev
+          get(){ curl -fsSL --retry 3 "$base/$1" -o "dist/$2"; }
+          get web/tinyasr.wasm tinyasr.wasm
+          get models/ko.tzf.gz ko.gz
+          get models/silero_vad.onnx.gz silero.gz
+          get LICENSE LICENSE.txt
+          get web/index.html source.tmp
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/snakers4/silero-vad/master/LICENSE -o dist/silero.txt
+          printf 'TinyASR · https://github.com/dkaraush/tinyasr/tree/%s\nWorker extracted from web/index.html. Korean interface and file handling by kaito-zero project.\nSilero VAD · https://github.com/snakers4/silero-vad\n' "$rev" > dist/NOTICE.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          page=Path('dist/index.html')
+          html=page.read_text()
+          for tag,filename,link in [('script','app.js','<script src="app.js"></script>'),('style','style.css','<link rel="stylesheet" href="style.css">')]:
+              data=html.split('<'+tag+'>',1)[1].split('</'+tag+'>',1)[0]
+              Path('dist',filename).write_text(data)
+              html=html.replace('<'+tag+'>'+data+'</'+tag+'>',link)
+          page.write_text(html)
+          s=Path('dist/source.tmp').read_text()
+          def script(name):
+              return s.split('<script id="'+name+'-src" type="text/plain">',1)[1].split('</script>',1)[0]
+          Path('dist/worker.js').write_text(script('threads')+'\n'+script('worker'))
+          Path('dist/source.tmp').unlink()
+          PY
+          gzip -t dist/ko.gz dist/silero.gz
+          node --check dist/app.js
+          node --check dist/worker.js
+          node -e "new WebAssembly.Module(require('fs').readFileSync('dist/tinyasr.wasm'))"
+          node <<'NODE'
+          const fs=require('fs'),z=require('zlib'),vm=require('vm');
+          const asset=name=>new Uint8Array(z.gunzipSync(fs.readFileSync('dist/'+name))).buffer;
+          const messages=[];
+          const ctx={performance,TextDecoder,TextEncoder,console,postMessage:m=>{messages.push(m.type);if(m.type==='error')throw Error(m.text)}};
+          ctx.self=ctx;
+          vm.runInNewContext(fs.readFileSync('dist/worker.js','utf8'),ctx);
+          (async()=>{
+           await ctx.onmessage({data:{type:'init',wasm:fs.readFileSync('dist/tinyasr.wasm'),vad:asset('silero.gz'),threads:1}});
+           await ctx.onmessage({data:{type:'model',file:'ko.tzf',buf:asset('ko.gz')}});
+           await ctx.onmessage({data:{type:'file',file:'ko.tzf',lang:'ko',x:new Float32Array(32000)}});
+           console.log(messages);
+           if(!messages.includes('filedone'))throw Error('No filedone');
+          })();
+          NODE
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - uses: actions/deploy-pages@v4
+        id: deployment

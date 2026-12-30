@@ -1,0 +1,70 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; worker-src blob:; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><title>소리노트 · 한국어 받아쓰기</title><style>
+body{background:#f4f6f2;color:#163832;font:16px/1.6 system-ui,sans-serif;margin:0;word-break:keep-all}main{width:min(680px,90%);margin:auto}header{display:flex;justify-content:space-between;border-bottom:1px solid #cfdcd4;padding:24px 0;font-size:18px}a{color:inherit}h1{font-size:clamp(36px,7vw,52px);letter-spacing:-.06em;line-height:1.18;margin:42px 0 12px}p,footer{color:#526860}section{padding:clamp(18px,4vw,30px);background:white;border-radius:22px;border:1px solid #dde6df;margin:20px 0}section:first-of-type{background:#103e36;color:white}small{color:#a7edc5}section p{font-size:13px;color:#c7dcd5;margin-bottom:0}h2{font-size:20px}progress{width:100%;accent-color:#75ebb1;margin-bottom:14px}button{background:#e3efe7;color:#143930;font:inherit;font-weight:650;border:none;border-radius:12px;padding:11px 16px;cursor:pointer;margin:3px 0}#load,#pick{background:#92f1bc}button:hover{filter:brightness(.93)}button:disabled{opacity:.5;cursor:wait}textarea{display:block;width:100%;box-sizing:border-box;border:0;border-block:1px solid #e1eae4;min-height:150px;padding:16px 0;margin:14px 0;resize:vertical;font:inherit;color:inherit}footer{font-size:13px;padding-bottom:40px}
+</style>
+<main><header><b>▥　소리노트</b><a href="https://github.com/kaito-zero/tinyasr-ko" target="_blank" rel="noopener">GitHub ↗</a></header>
+<h1>한국어 음성을<br>글로 옮겨 보세요.</h1><p>음성 파일은 이 기기에서만 처리합니다.<br>모델이 준비되면 인터넷을 끊고 시험해 보세요.</p>
+<section><small>TinyASR　 /　 한국어　 /　 36 MiB</small><h2 id="status" role="status">먼저 한국어 모델을 준비하세요.</h2><progress hidden max="1"></progress>
+<button id="load">모델 불러오기</button><input type="file" hidden accept="audio/*,.m4a,.wav,.mp3,.webm"><button hidden id="pick">음성 파일 선택</button> <button id="mic" hidden>마이크 녹음</button><p>MP3 · WAV · 브라우저 지원 형식　/　최대 10분</p></section>
+<section><b>받아쓰기 결과</b><textarea spellcheck="false" autocomplete="off" aria-label="받아쓰기 결과" placeholder="변환된 텍스트를 여기서 편집할 수 있습니다."></textarea><button id="copy">복사</button> <button id="save">TXT 저장</button> <button id="clear">지우기</button></section>
+<footer>kaito-zero · TinyASR 기반 비공식 데모<br><a href="LICENSE.txt">Apache 2.0</a>　<a href="silero.txt">Silero VAD</a>　<a href="NOTICE.txt">출처</a></footer></main>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), load=$('#load'),pick=$('#pick'),mic=$('#mic'),input=$('input'),out=$('textarea'),bar=$('progress');
+let worker,rec,timer;
+function say(s){$('#status').textContent=s}
+function busy(b){pick.disabled=mic.disabled=b;out.readOnly=b;bar.hidden=!b;bar.removeAttribute('value')}
+async function asset(name){
+ const r=await fetch('./'+name,{credentials:'omit',redirect:'error'});
+ if(!r.ok)throw Error(name);
+ const a=await r.arrayBuffer(),bytes=new Uint8Array(a);
+ if(bytes[0]===31&&bytes[1]===139)return new Response(new Blob([a]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+ return a;
+}
+function fail(){worker?.terminate();busy(false);load.hidden=load.disabled=false;mic.hidden=pick.hidden=true;say('모델 실행 실패 · 네트워크와 브라우저를 확인하고 다시 시도하세요.')}
+load.onclick=async()=>{
+ load.disabled=true;busy(true);say('한국어 모델과 실행 파일을 불러오는 중…');
+ try{
+ const [src,wasm,vad,buf]=await Promise.all(['worker.js','tinyasr.wasm','silero.gz','ko.gz'].map(asset));
+ const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
+ worker=new Worker(url);worker.onerror=fail;
+ worker.onmessage=({data:m})=>{
+ switch(m.type){
+ case 'ready':URL.revokeObjectURL(url);worker.postMessage({type:'model',file:'ko.tzf',buf},[buf]);break;
+ case 'loaded':busy(false);load.hidden=true;pick.hidden=false;mic.hidden=!(navigator.mediaDevices&&window.MediaRecorder);say('준비 완료 · 이제 오프라인에서도 사용할 수 있어요.');break;
+ case 'events':for(const e of m.ev)if(e.type==='commit')out.value+=e.words.map(w=>(out.value||w!==e.words[0])&&!w.join?' '+w.text:w.text).join('');break;
+ case 'progress':bar.value=m.done;break;
+ case 'filedone':busy(false);say(out.value.trim()?'받아쓰기를 마쳤습니다.':'말소리를 찾지 못했습니다.');break;
+ case 'error':fail();break;
+ }};
+ worker.postMessage({type:'init',wasm,vad,threads:1},[wasm,vad]);
+ }catch{fail()}
+};
+function replaceOK(){return !out.value||confirm('기존 결과를 새 받아쓰기로 바꿀까요?')}
+pick.onclick=()=>input.click();input.onchange=()=>{const f=input.files[0];input.value='';if(f&&replaceOK())convert(f)};
+async function convert(file){
+ busy(true);say('소리를 읽는 중…');
+ try{
+ if(file.size>100*1024*1024)throw Error('limit');
+ const ctx=new OfflineAudioContext(1,1,16000), audio=await ctx.decodeAudioData(await file.arrayBuffer());
+ if(audio.duration>601)throw Error('limit');
+ const x=new Float32Array(audio.length);
+ for(let c=0;c<audio.numberOfChannels;c++){const ch=audio.getChannelData(c);for(let i=0;i<x.length;i++)x[i]+=ch[i]/audio.numberOfChannels}
+ out.value='';say('기기에서 받아쓰는 중…');worker.postMessage({type:'file',file:'ko.tzf',lang:'ko',x},[x.buffer]);
+ }catch(e){busy(false);say(e.message==='limit'?'10분, 100 MiB 이하의 파일을 골라 주세요.':'파일을 읽지 못했습니다. MP3 또는 WAV로 시도하세요.')}
+}
+mic.onclick=async()=>{
+ if(rec?.state==='recording'){rec.stop();return}
+ if(!replaceOK())return;
+ let stream;busy(true);bar.hidden=true;
+ try{
+ stream=await navigator.mediaDevices.getUserMedia({audio:true});rec=new MediaRecorder(stream);const chunks=[];
+ rec.ondataavailable=e=>chunks.push(e.data);
+ rec.onstop=()=>{clearTimeout(timer);stream.getTracks().forEach(t=>t.stop());mic.textContent='마이크 녹음';convert(new Blob(chunks,{type:rec.mimeType}))};
+ rec.start();mic.disabled=false;mic.textContent='녹음 종료';say('녹음 중 · 종료하면 받아쓰기를 시작합니다.');timer=setTimeout(()=>{if(rec.state==='recording')rec.stop()},600000);
+ }catch{stream?.getTracks().forEach(t=>t.stop());busy(false);say('마이크 권한과 녹음 지원 여부를 확인하세요.')}
+};
+$('#copy').onclick=async()=>{if(out.value)try{await navigator.clipboard.writeText(out.value);say('복사했습니다.')}catch{out.select();say('선택된 내용을 직접 복사하세요.')}};
+$('#clear').onclick=()=>{if(!out.readOnly)out.value=''};
+$('#save').onclick=()=>{if(!out.value)return;const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out.value],{type:'text/plain;charset=utf-8'}));a.download='받아쓰기.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)};
+</script>
+</html>
